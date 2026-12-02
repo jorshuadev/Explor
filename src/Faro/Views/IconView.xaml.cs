@@ -61,11 +61,11 @@ public partial class IconView : UserControl, IFileView
         Resources["IconSize"] = s;
         Resources["LabelWidth"] = Math.Max(s + 34, 96);
         Resources["NameWidth"] = Math.Max(s + 34, 96) - 10;
-        var p = Panel;
         // en «Este equipo» cabe además la barra de espacio de cada disco
-        double w = Math.Max(s + 40, 100), h = s + 8 + 44 + 8 + (_tab?.Location?.Kind == LocationKind.Computer ? 22 : 0);
-        if (p != null) { p.ItemWidth = w; p.ItemHeight = h; }
-        else Dispatcher.BeginInvoke(() => { var pp = Panel; if (pp != null) { pp.ItemWidth = w; pp.ItemHeight = h; } }, System.Windows.Threading.DispatcherPriority.Loaded);
+        // El panel los lee como recurso: si se le asignaban a mano y el panel aún no existía (o se
+        // volvía a crear), se quedaba con la celda de fábrica y cortaba iconos y nombres.
+        Resources["CellWidth"] = Math.Max(s + 40, 100);
+        Resources["CellHeight"] = s + 8 + 44 + 8 + (_tab?.Location?.Kind == LocationKind.Computer ? 22 : 0);
     }
 
     public void Attach(BrowserTab tab)
@@ -135,6 +135,8 @@ public partial class IconView : UserControl, IFileView
     {
         ItemsInteraction.ScrollTo(List, item);
         item.IsEditing = true;
+        // la celda en edición se mide sin tope de alto (nombres largos): el panel tiene que volver a medirla
+        Dispatcher.BeginInvoke(() => Panel?.InvalidateMeasure(), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private void RenameBox_Loaded(object sender, RoutedEventArgs e)

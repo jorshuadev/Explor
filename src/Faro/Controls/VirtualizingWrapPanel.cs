@@ -85,7 +85,8 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel, IScrollInfo
                         else InsertInternalChild(childIndex, child);
                         gen.PrepareItemContainer(child);
                     }
-                    child.Measure(new Size(ColumnWidth, ItemHeight));
+                    // renombrando: el cuadro puede crecer hacia abajo (nombres largos); si no, se recortaba
+                    child.Measure(new Size(ColumnWidth, IsEditing(child) ? double.PositiveInfinity : ItemHeight));
                 }
             }
         }
@@ -136,6 +137,9 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel, IScrollInfo
         }
     }
 
+    private static bool IsEditing(UIElement child) =>
+        child is FrameworkElement { DataContext: Faro.Model.FileItem { IsEditing: true } };
+
     protected override Size ArrangeOverride(Size final)
     {
         if (ItemsControl.GetItemsOwner(this) == null) return final;
@@ -146,7 +150,8 @@ public sealed class VirtualizingWrapPanel : VirtualizingPanel, IScrollInfo
             int idx = ItemContainerGenerator.IndexFromGeneratorPosition(new GeneratorPosition(i, 0));
             if (idx < 0) continue;
             int row = idx / ItemsPerRow, col = idx % ItemsPerRow;
-            child.Arrange(new Rect(Pad + col * cw, Pad + row * ItemHeight - _offset.Y, cw, ItemHeight));
+            double h = IsEditing(child) ? Math.Max(ItemHeight, child.DesiredSize.Height) : ItemHeight;
+            child.Arrange(new Rect(Pad + col * cw, Pad + row * ItemHeight - _offset.Y, cw, h));
         }
         return final;
     }

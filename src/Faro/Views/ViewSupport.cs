@@ -113,6 +113,19 @@ public sealed class ItemsInteraction
         return false;
     }
 
+    private bool _renameMouse;
+
+    /// <summary>¿El punto está dentro de un cuadro de texto (el de renombrar)?</summary>
+    public static bool IsInTextBox(DependencyObject d)
+    {
+        while (d != null && d is not ListBoxItem)
+        {
+            if (d is TextBoxBase) return true;
+            d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+        }
+        return false;
+    }
+
     private static bool IsExpander(DependencyObject d)
     {
         while (d != null && d is not ListBoxItem)
@@ -127,7 +140,11 @@ public sealed class ItemsInteraction
     {
         var src = e.OriginalSource as DependencyObject;
         if (IsOnScrollBar(src)) return;
-        if (src is TextBox) return;
+        // Clic dentro del cuadro de renombrar: es suyo (poner el cursor, seleccionar texto). Antes sólo se
+        // miraba si el origen ERA el TextBox, pero el clic llega desde sus piezas internas (borde, texto),
+        // así que se tomaba como «clic en vacío»: deseleccionaba, capturaba el ratón y quitaba el foco.
+        _renameMouse = IsInTextBox(src);
+        if (_renameMouse) { _downItem = null; return; }
         _downPos = e.GetPosition(_list);
         _downTime = DateTime.Now;
         _downItem = ItemFromSource(src);
@@ -253,6 +270,8 @@ public sealed class ItemsInteraction
 
     private void OnRightDown(object sender, MouseButtonEventArgs e)
     {
+        // clic derecho en el cuadro de renombrar: su propio menú (cortar/copiar/pegar), no el del archivo
+        if (IsInTextBox(e.OriginalSource as DependencyObject)) { _suppressRightUp = true; return; }
         var item = ItemFromSource(e.OriginalSource as DependencyObject);
         _suppressRightUp = IsOnScrollBar(e.OriginalSource as DependencyObject);
         if (item != null && !_list.SelectedItems.Contains(item))
@@ -401,8 +420,11 @@ public static class RenameBox
             else if (e.Key == Key.Escape) { item.IsEditing = false; e.Handled = true; FocusBack(box); }
             else if (e.Key == Key.Tab) { Commit(box, item, host); e.Handled = true; }
         };
-        box.LostKeyboardFocus += (_, _) =>
+        box.LostKeyboardFocus += (_, e) =>
         {
+            // el foco se va al menú contextual del propio cuadro (cortar/copiar/pegar): sigue editando
+            for (var d = e.NewFocus as DependencyObject; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+                if (d is ContextMenu) return;
             if (box.DataContext is FileItem item && item.IsEditing) Commit(box, item, host);
         };
     }

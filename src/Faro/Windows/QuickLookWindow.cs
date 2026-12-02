@@ -57,9 +57,9 @@ public sealed partial class QuickLookWindow : Window
         Width = 820; Height = 620;
         FontFamily = (FontFamily)FindResource("UiFont");
         Title = "Visualización rápida";
+        // La posición se calcula en píxeles al crear la ventana (PlaceOverOwner): owner.Left/Top
+        // no sirven si Explor está maximizada, en pantalla completa propia o acoplada a un lado.
         WindowStartupLocation = WindowStartupLocation.Manual;
-        Left = owner.Left + (owner.ActualWidth - Width) / 2;
-        Top = owner.Top + (owner.ActualHeight - Height) / 2;
 
         var close = ToolBtn("", "Cerrar (Esc)", () => Close());
         var full = ToolBtn("", "Pantalla completa", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
@@ -118,7 +118,57 @@ public sealed partial class QuickLookWindow : Window
             else if (e.Key is Key.Right or Key.Down) { Step(1); e.Handled = true; }
         };
         Closed += (_, _) => StopMedia();
-        SourceInitialized += (_, _) => Theme.ApplyWindowEffects(this);
+        SourceInitialized += (_, _) => { PlaceOverOwner(); Theme.ApplyWindowEffects(this); };
+    }
+
+    // ----- colocación -----
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct PixRect { public int L, T, R, B; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MonInfo { public int cbSize; public PixRect rcMonitor, rcWork; public uint dwFlags; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out PixRect r);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr m, ref MonInfo mi);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    /// <summary>
+    /// Centra la vista rápida sobre lo que se VE de la ventana de Explor, en su mismo monitor y
+    /// siempre dentro del área útil (sin taparse con la barra de tareas ni salirse de la pantalla).
+    /// Todo en píxeles reales: funciona igual en ventana, maximizada, pantalla completa, acoplada a
+    /// un lado o en un segundo monitor con otra escala.
+    /// </summary>
+    private void PlaceOverOwner()
+    {
+        try
+        {
+            var me = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var ow = new System.Windows.Interop.WindowInteropHelper(_owner).Handle;
+            if (me == IntPtr.Zero || ow == IntPtr.Zero) return;
+            var mi = new MonInfo { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MonInfo>() };
+            if (!GetMonitorInfo(MonitorFromWindow(ow, 2), ref mi)) return;
+            var work = mi.rcWork;
+            // en pantalla completa la barra de tareas está oculta: se usa el monitor entero
+            if (GetWindowRect(ow, out var o) && o.L <= mi.rcMonitor.L && o.T <= mi.rcMonitor.T && o.R >= mi.rcMonitor.R && o.B >= mi.rcMonitor.B)
+                work = mi.rcMonitor;
+            else if (!GetWindowRect(ow, out o)) o = work;
+            // la parte visible de Explor (si está medio fuera de la pantalla, solo cuenta lo de dentro)
+            var vis = new PixRect { L = Math.Max(o.L, work.L), T = Math.Max(o.T, work.T), R = Math.Min(o.R, work.R), B = Math.Min(o.B, work.B) };
+            if (vis.R - vis.L < 200 || vis.B - vis.T < 150) vis = work;
+
+            double scale = GetDpiForWindow(ow) / 96.0;
+            if (scale <= 0) scale = 1;
+            int ww = work.R - work.L, wh = work.B - work.T, m = (int)(16 * scale);
+            int w = (int)Math.Min(820 * scale, ww - 2 * m);
+            int h = (int)Math.Min(620 * scale, wh - 2 * m);
+            int x = vis.L + (vis.R - vis.L - w) / 2;
+            int y = vis.T + (vis.B - vis.T - h) / 2;
+            x = Math.Clamp(x, work.L + m, Math.Max(work.L + m, work.R - m - w));
+            y = Math.Clamp(y, work.T + m, Math.Max(work.T + m, work.B - m - h));
+            SetWindowPos(me, IntPtr.Zero, x, y, w, h, 0x4 | 0x10); // SWP_NOZORDER | SWP_NOACTIVATE
+        }
+        catch { }
     }
 
     private Button ToolBtn(string glyph, string tip, Action a)
@@ -186,12 +236,42 @@ public sealed partial class QuickLookWindow : Window
         if (_media != null) { try { _media.Stop(); _media.Close(); } catch { } _media = null; }
     }
 
+    // Si el archivo que se está viendo cambia por fuera (la carpeta lo detecta y actualiza el elemento),
+    // se vuelve a cargar. Sólo imágenes y PDF: el texto puede estar en edición y el vídeo/audio sonando.
+    private FileItem _watched;
+    private DispatcherTimer _reloadTimer;
+
+    private void WatchCurrent(FileItem item)
+    {
+        if (_watched == item) return;
+        if (_watched != null) _watched.PropertyChanged -= OnWatchedChanged;
+        _watched = item;
+        if (item != null) item.PropertyChanged += OnWatchedChanged;
+    }
+
+    private void OnWatchedChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(FileItem.ModifiedText) or nameof(FileItem.SizeText))) return;
+        if (sender is not FileItem it || it != Current || !IsVisible) return;
+        bool reloadable = it.Kind.Category is KindCategory.Image or KindCategory.RawPhoto || it.Extension is "pdf" or "ai";
+        if (!reloadable) return;
+        // espera a que la otra app termine de escribir (llegan varios avisos seguidos)
+        _reloadTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(400), DispatcherPriority.Background, (_, _) =>
+        {
+            _reloadTimer.Stop();
+            if (IsVisible && Current == _watched) Render();
+        }, Dispatcher);
+        _reloadTimer.Stop();
+        _reloadTimer.Start();
+    }
+
     private async void Render()
     {
         int token = ++_token;
         StopMedia();
         ResetViewers();
         var item = Current;
+        WatchCurrent(item);
         if (item == null) { _content.Child = null; return; }
         if (_content.Child is UIElement old) MainWindow.FadeIn(old, 1, 0);
         SetTitle(_items.Count > 1 ? $"{item.DisplayName}  ({_index + 1} de {_items.Count})" : item.DisplayName);
@@ -348,11 +428,13 @@ public sealed partial class QuickLookWindow : Window
     {
         try
         {
+            // Desde los bytes y no con UriSource: WPF guarda en caché las imágenes por ruta y, si el
+            // archivo cambiaba por fuera, la vista rápida seguía mostrando la versión vieja.
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.CacheOption = BitmapCacheOption.OnLoad;
-            bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-            bi.UriSource = new Uri(path);
+            bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile | BitmapCreateOptions.IgnoreImageCache;
+            bi.StreamSource = ReadFresh(path);
             bi.DecodePixelWidth = (int)Math.Min(2400, SystemParameters.PrimaryScreenWidth * 1.5);
             bi.EndInit();
             bi.Freeze();
@@ -362,11 +444,21 @@ public sealed partial class QuickLookWindow : Window
         catch { return null; }
     }
 
+    /// <summary>Lee el archivo entero a memoria sin bloquearlo (otra app puede estar escribiéndolo).</summary>
+    internal static MemoryStream ReadFresh(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var ms = new MemoryStream(fs.Length > 0 && fs.Length < int.MaxValue ? (int)fs.Length : 0);
+        fs.CopyTo(ms);
+        ms.Position = 0;
+        return ms;
+    }
+
     private static BitmapSource ApplyExifRotation(string path, BitmapSource img)
     {
         try
         {
-            using var fs = File.OpenRead(path);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
             if (dec.Frames[0].Metadata is BitmapMetadata md && md.ContainsQuery("System.Photo.Orientation"))
             {

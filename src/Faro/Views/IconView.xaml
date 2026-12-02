@@ -7,6 +7,9 @@
         <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="IconSize">64</system:Double>
         <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="LabelWidth">100</system:Double>
         <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="NameWidth">90</system:Double>
+        <!-- Tamaño de celda: el panel lo lee de aquí, así un panel recién creado nunca se queda con el de fábrica -->
+        <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="CellWidth">104</system:Double>
+        <system:Double xmlns:system="clr-namespace:System;assembly=mscorlib" x:Key="CellHeight">124</system:Double>
         <!-- Se crean sólo cuando hacen falta (renombrar / tiene etiquetas): las celdas son mucho más ligeras -->
         <!-- Plantilla vacía: sin ella, WPF pintaría el nombre del archivo (ToString) dentro del contenedor -->
         <DataTemplate x:Key="EmptyTemplate"/>
@@ -46,7 +49,7 @@
                  FocusVisualStyle="{x:Null}" KeyboardNavigation.DirectionalNavigation="None">
             <c:QuietListBox.ItemsPanel>
                 <ItemsPanelTemplate>
-                    <c:VirtualizingWrapPanel x:Name="Panel" ItemWidth="104" ItemHeight="108"/>
+                    <c:VirtualizingWrapPanel x:Name="Panel" ItemWidth="{DynamicResource CellWidth}" ItemHeight="{DynamicResource CellHeight}"/>
                 </ItemsPanelTemplate>
             </c:QuietListBox.ItemsPanel>
             <c:QuietListBox.ItemContainerStyle>
@@ -135,6 +138,13 @@
                             </ControlTemplate>
                         </Setter.Value>
                     </Setter>
+                    <Style.Triggers>
+                        <!-- Renombrando: la celda va por encima de las vecinas. Con nombres largos el cuadro crece
+                             hacia abajo y la fila siguiente (fondo transparente pero «tocable») le robaba el ratón. -->
+                        <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                            <Setter Property="Panel.ZIndex" Value="10"/>
+                        </DataTrigger>
+                    </Style.Triggers>
                 </Style>
             </c:QuietListBox.ItemContainerStyle>
         </c:QuietListBox>

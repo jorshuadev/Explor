@@ -22,7 +22,7 @@ public sealed partial class QuickLookWindow
     {
         try
         {
-            using var fs = File.OpenRead(path);
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var dec = BitmapDecoder.Create(fs, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
             var f = dec.Frames[0];
             int w = f.PixelWidth, h = f.PixelHeight;
@@ -141,7 +141,8 @@ public sealed partial class QuickLookWindow
                 var bi = new BitmapImage();
                 bi.BeginInit();
                 bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.UriSource = new Uri(_imagePath);
+                bi.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+                bi.StreamSource = ReadFresh(_imagePath);
                 bi.EndInit();
                 bi.Freeze();
                 bmp = ApplyExifRotation(_imagePath, bi);
